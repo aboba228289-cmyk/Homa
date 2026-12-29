@@ -1,0 +1,441 @@
+name: Homa APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Write project
+        run: |
+          mkdir -p app/src/main/java/com/uwu/homa
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "Homa"
+          include ':app'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.uwu.homa'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.uwu.homa'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <application android:label="Хома" android:icon="@android:drawable/star_big_on">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <service android:name=".HomaService" android:exported="false" android:foregroundServiceType="specialUse">
+                      <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="desktop pet" />
+                  </service>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/uwu/homa/MainActivity.java <<'EOF'
+          package com.uwu.homa;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.graphics.Color;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          public class MainActivity extends Activity {
+              @Override
+              protected void onCreate(Bundle saved) {
+                  super.onCreate(saved);
+                  LinearLayout box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  box.setGravity(Gravity.CENTER);
+                  box.setPadding(60, 60, 60, 60);
+                  box.setBackgroundColor(Color.WHITE);
+
+                  TextView title = new TextView(this);
+                  title.setText("🐹 ХОМА\n\nОн будет гулять поверх других приложений и кусать кнопки UwU");
+                  title.setTextSize(20);
+                  title.setTextColor(Color.BLACK);
+                  title.setGravity(Gravity.CENTER);
+                  title.setPadding(0, 0, 0, 60);
+                  box.addView(title);
+
+                  box.addView(button("ВЫПУСТИТЬ ХОМУ", v -> release()));
+                  box.addView(button("ЗАГНАТЬ ДОМОЙ", v -> stopService(new Intent(this, HomaService.class))));
+                  setContentView(box);
+
+                  if (Build.VERSION.SDK_INT >= 33) {
+                      requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
+                  }
+              }
+
+              private Button button(String text, View.OnClickListener click) {
+                  Button b = new Button(this);
+                  b.setText(text);
+                  b.setTextSize(18);
+                  b.setOnClickListener(click);
+                  return b;
+              }
+
+              private void release() {
+                  if (!Settings.canDrawOverlays(this)) {
+                      Toast.makeText(this, "Включи «Поверх других приложений», вернись и нажми ещё раз", Toast.LENGTH_LONG).show();
+                      startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
+                      return;
+                  }
+                  startForegroundService(new Intent(this, HomaService.class));
+                  moveTaskToBack(true);
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/uwu/homa/HomaService.java <<'EOF'
+          package com.uwu.homa;
+
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.app.Service;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.pm.ServiceInfo;
+          import android.graphics.Canvas;
+          import android.graphics.Color;
+          import android.graphics.Paint;
+          import android.graphics.Path;
+          import android.graphics.PixelFormat;
+          import android.graphics.RectF;
+          import android.os.Build;
+          import android.os.Handler;
+          import android.os.IBinder;
+          import android.os.Looper;
+          import android.provider.Settings;
+          import android.view.Gravity;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.WindowManager;
+
+          import java.util.ArrayList;
+          import java.util.Random;
+
+          public class HomaService extends Service {
+              private final Handler handler = new Handler(Looper.getMainLooper());
+              private final Random random = new Random();
+              private final ArrayList<View> bites = new ArrayList<>();
+              private WindowManager windows;
+              private Homa homa;
+              private WindowManager.LayoutParams place;
+              private float density, x, y, targetX, targetY, speed;
+              private long restUntil, eatUntil, sayUntil, nextTalk;
+              private String words = "";
+              private boolean running, dragging;
+
+              @Override
+              public IBinder onBind(Intent intent) {
+                  return null;
+              }
+
+              private int dp(float v) {
+                  return Math.round(v * density);
+              }
+
+              @Override
+              public int onStartCommand(Intent intent, int flags, int startId) {
+                  if (intent != null && "stop".equals(intent.getAction())) {
+                      stopSelf();
+                      return START_NOT_STICKY;
+                  }
+                  showNotification();
+                  if (!Settings.canDrawOverlays(this)) {
+                      stopSelf();
+                      return START_NOT_STICKY;
+                  }
+                  if (running) return START_STICKY;
+                  running = true;
+                  density = getResources().getDisplayMetrics().density;
+                  windows = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+                  homa = new Homa(this);
+                  place = params(dp(130), dp(140), false);
+                  x = 0;
+                  y = screenH() / 2f;
+                  newTarget();
+                  place.x = (int) x;
+                  place.y = (int) y;
+                  windows.addView(homa, place);
+                  say("Привет! Я Хома");
+                  handler.post(step);
+                  return START_STICKY;
+              }
+
+              private void showNotification() {
+                  NotificationManager nm = getSystemService(NotificationManager.class);
+                  nm.createNotificationChannel(new NotificationChannel("homa", "Хома", NotificationManager.IMPORTANCE_LOW));
+                  PendingIntent stop = PendingIntent.getService(this, 0,
+                          new Intent(this, HomaService.class).setAction("stop"), PendingIntent.FLAG_IMMUTABLE);
+                  Notification n = new Notification.Builder(this, "homa")
+                          .setSmallIcon(android.R.drawable.star_big_on)
+                          .setContentTitle("Хома гуляет")
+                          .setContentText("Нажми, чтобы загнать домой")
+                          .setContentIntent(stop)
+                          .build();
+                  if (Build.VERSION.SDK_INT >= 34) {
+                      startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                  } else {
+                      startForeground(1, n);
+                  }
+              }
+
+              private WindowManager.LayoutParams params(int w, int h, boolean passTouches) {
+                  int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+                  if (passTouches) flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                  WindowManager.LayoutParams p = new WindowManager.LayoutParams(w, h,
+                          WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, flags, PixelFormat.TRANSLUCENT);
+                  p.gravity = Gravity.TOP | Gravity.LEFT;
+                  // Android 12+ пропускает нажатия сквозь чужое окно только если оно чуть прозрачное
+                  if (passTouches) p.alpha = 0.8f;
+                  return p;
+              }
+
+              private int screenW() {
+                  return getResources().getDisplayMetrics().widthPixels;
+              }
+
+              private int screenH() {
+                  return getResources().getDisplayMetrics().heightPixels;
+              }
+
+              private void newTarget() {
+                  targetX = random.nextInt(Math.max(1, screenW() - dp(130)));
+                  targetY = random.nextInt(Math.max(1, screenH() - dp(200)));
+                  speed = dp(2.2f);
+              }
+
+              private void say(String text) {
+                  words = text;
+                  sayUntil = System.currentTimeMillis() + 2600;
+                  nextTalk = sayUntil + 6000 + random.nextInt(8000);
+              }
+
+              private String pick(String... list) {
+                  return list[random.nextInt(list.length)];
+              }
+
+              private final Runnable step = new Runnable() {
+                  @Override
+                  public void run() {
+                      if (!running) return;
+                      long now = System.currentTimeMillis();
+                      boolean walking = false;
+                      if (!dragging && now > restUntil && now > eatUntil) {
+                          float dx = targetX - x, dy = targetY - y;
+                          float far = (float) Math.hypot(dx, dy);
+                          if (far <= speed) {
+                              if (random.nextInt(10) < 6) bite();
+                              else restUntil = now + 1000 + random.nextInt(2500);
+                              newTarget();
+                          } else {
+                              x += dx / far * speed;
+                              y += dy / far * speed;
+                              homa.left = dx < 0;
+                              walking = true;
+                          }
+                          place.x = (int) x;
+                          place.y = (int) y;
+                          windows.updateViewLayout(homa, place);
+                      }
+                      if (now > nextTalk) say(pick("Ням?", "Где кнопочки?", "Я голодный", "Бегу-бегу", "UwU"));
+                      homa.walking = walking;
+                      homa.eating = now < eatUntil;
+                      homa.text = now < sayUntil ? words : "";
+                      homa.invalidate();
+                      handler.postDelayed(this, 33);
+                  }
+              };
+
+              private void bite() {
+                  if (bites.size() >= 4) return;
+                  eatUntil = System.currentTimeMillis() + 1600;
+                  say(pick("Ням-ням!", "Вкусная кнопочка", "Хрум!"));
+                  final View hole = new Bite(this);
+                  WindowManager.LayoutParams p = params(dp(70), dp(70), true);
+                  p.x = (int) x + (homa.left ? -dp(10) : dp(70));
+                  p.y = (int) y + dp(75);
+                  windows.addView(hole, p);
+                  bites.add(hole);
+                  // укус пропадает сам: кнопка «вернулась»
+                  handler.postDelayed(() -> remove(hole), 7000);
+              }
+
+              private void remove(View hole) {
+                  if (bites.remove(hole)) windows.removeView(hole);
+              }
+
+              private void caught() {
+                  for (View hole : new ArrayList<>(bites)) remove(hole);
+                  eatUntil = 0;
+                  restUntil = 0;
+                  newTarget();
+                  speed = dp(9);
+                  say(pick("Я не брал!", "Всё вернул!", "Ай, щекотно!"));
+              }
+
+              @Override
+              public void onDestroy() {
+                  running = false;
+                  handler.removeCallbacksAndMessages(null);
+                  for (View hole : new ArrayList<>(bites)) remove(hole);
+                  if (homa != null && homa.isAttachedToWindow()) windows.removeView(homa);
+                  super.onDestroy();
+              }
+
+              private class Homa extends View {
+                  boolean left, walking, eating;
+                  String text = "";
+                  private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  private float downX, downY, startX, startY;
+                  private boolean moved;
+
+                  Homa(Context c) {
+                      super(c);
+                  }
+
+                  private void oval(Canvas c, float cx, float cy, float rx, float ry, int color) {
+                      RectF r = new RectF(cx - rx, cy - ry, cx + rx, cy + ry);
+                      paint.setStyle(Paint.Style.FILL);
+                      paint.setColor(color);
+                      c.drawOval(r, paint);
+                      paint.setStyle(Paint.Style.STROKE);
+                      paint.setStrokeWidth(2);
+                      paint.setColor(Color.rgb(60, 35, 20));
+                      c.drawOval(r, paint);
+                  }
+
+                  private void dot(Canvas c, float cx, float cy, float r, int color) {
+                      paint.setStyle(Paint.Style.FILL);
+                      paint.setColor(color);
+                      c.drawCircle(cx, cy, r, paint);
+                  }
+
+                  @Override
+                  protected void onDraw(Canvas c) {
+                      c.scale(density, density); // дальше всё в dp, окно 130x140
+                      long t = System.currentTimeMillis();
+                      float hop = walking ? (float) Math.abs(Math.sin(t / 90.0)) * 5 : 0;
+                      float chew = eating ? (float) Math.abs(Math.sin(t / 80.0)) * 4 : 0;
+                      int fur = Color.rgb(240, 165, 75), cream = Color.rgb(255, 240, 215), pink = Color.rgb(245, 150, 160);
+                      float cy = 95 - hop;
+
+                      float foot = walking ? (float) Math.sin(t / 90.0) * 6 : 0;
+                      oval(c, 46 + foot, 128, 12, 8, pink);
+                      oval(c, 84 - foot, 128, 12, 8, pink);
+                      oval(c, 36, cy - 30, 13, 13, fur);
+                      oval(c, 94, cy - 30, 13, 13, fur);
+                      dot(c, 36, cy - 30, 7, pink);
+                      dot(c, 94, cy - 30, 7, pink);
+                      oval(c, 65, cy, 42, 37, fur);
+                      oval(c, 65, cy + 14, 29, 20, cream);
+                      float cheek = eating ? 17 : 11;
+                      oval(c, 33, cy + 8, cheek, cheek - 2, cream);
+                      oval(c, 97, cy + 8, cheek, cheek - 2, cream);
+                      float look = left ? -3 : 3;
+                      dot(c, 50 + look, cy - 10, 5.5f, Color.BLACK);
+                      dot(c, 80 + look, cy - 10, 5.5f, Color.BLACK);
+                      dot(c, 52 + look, cy - 12, 2, Color.WHITE);
+                      dot(c, 82 + look, cy - 12, 2, Color.WHITE);
+                      dot(c, 65 + look, cy, 3.5f, pink);
+                      oval(c, 65 + look, cy + 8 + chew / 2, 5, 2 + chew, Color.rgb(150, 60, 60));
+                      oval(c, 48, cy + 24 - chew, 9, 6, pink);
+                      oval(c, 82, cy + 24 - chew, 9, 6, pink);
+
+                      if (!text.isEmpty()) {
+                          paint.setStyle(Paint.Style.FILL);
+                          paint.setTextSize(13);
+                          paint.setFakeBoldText(true);
+                          paint.setTextAlign(Paint.Align.CENTER);
+                          float half = Math.min(63, paint.measureText(text) / 2 + 9);
+                          RectF bubble = new RectF(65 - half, 4, 65 + half, 32);
+                          paint.setColor(Color.WHITE);
+                          c.drawRoundRect(bubble, 14, 14, paint);
+                          paint.setStyle(Paint.Style.STROKE);
+                          paint.setStrokeWidth(2);
+                          paint.setColor(Color.BLACK);
+                          c.drawRoundRect(bubble, 14, 14, paint);
+                          dot(c, 58, 39, 4, Color.BLACK);
+                          dot(c, 58, 39, 2.5f, Color.WHITE);
+                          paint.setColor(Color.BLACK);
+                          c.drawText(text, 65, 23, paint);
+                          paint.setFakeBoldText(false);
+                      }
+                  }
+
+                  @Override
+                  public boolean onTouchEvent(MotionEvent e) {
+                      if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                          downX = e.getRawX();
+                          downY = e.getRawY();
+                          startX = x;
+                          startY = y;
+                          moved = false;
+                          dragging = true;
+                      } else if (e.getAction() == MotionEvent.ACTION_MOVE) {
+                          float dx = e.getRawX() - downX, dy = e.getRawY() - downY;
+                          if (Math.hypot(dx, dy) > dp(8)) moved = true;
+                          if (moved) {
+                              x = startX + dx;
+                              y = startY + dy;
+                              place.x = (int) x;
+                              place.y = (int) y;
+                              windows.updateViewLayout(this, place);
+                          }
+                      } else if (e.getAction() == MotionEvent.ACTION_UP || e.getAction() == MotionEvent.ACTION_CANCEL) {
+                          dragging = false;
+                          if (moved) {
+                              say("Уиии!");
+                              newTarget();
+                          } else {
+                              caught();
+                          }
+          }
